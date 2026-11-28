@@ -91,6 +91,20 @@ describe('reconcile', () => {
     expect(issues).toEqual([])
   })
 
+  it('즉시 결제 거래처(전잔액 0·현잔액 0, 입고 당일 결제)는 차이가 없다', () => {
+    const zero = { statement_balance: 0, current_balance: 0 }
+    const batches = [
+      batch('a', '2026-10-19', 82400, zero),
+      batch('b', '2026-10-26', 91600, zero),
+      batch('c', '2026-11-09', 144100, zero),
+      batch('d', '2026-11-16', 209000, zero),
+      batch('e', '2026-11-23', 137400, zero),
+    ]
+    const payments = batches.map((b) => payment(b.invoice_date, b.total_amount))
+    expect(makeLedger({ batches, payments, openings: [opening(0)] }).reconcile()).toEqual([])
+    expect(makeLedger({ batches, payments }).reconcile()).toEqual([])
+  })
+
   it('첫 명세표부터 다르면 시작 잔액이 틀렸을 수 있다고 표시한다', () => {
     const issues = makeLedger({
       batches: [batch('a', '2026-10-01', 1000, { statement_balance: 4000 })],

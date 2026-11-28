@@ -57,6 +57,19 @@ export const endingBalanceOf = (batch) =>
 export const priorBalanceOf = (batch) =>
   batch.current_balance != null ? Number(batch.current_balance) - Number(batch.total_amount) : Number(batch.statement_balance)
 
+// 그날 입고 전 잔액으로 볼 수 있는 값들. 전잔액·현잔액이 둘 다 적혀 있는데 "전잔액 + 당일 = 현잔액"이
+// 안 맞으면, 그 차이가 전일입금(퀸스유통 등: 현잔액 − 당일이 맞음)인지 당일 즉시 결제(주류 거래처 등:
+// 전잔액 0·현잔액 0, 이때는 전잔액이 맞음)인지 명세표만으로는 모른다. 그래서 둘 다 후보로 두고 장부에
+// 더 잘 맞는 쪽을 쓴다.
+export const priorBalanceCandidates = (batch) => {
+  const candidates = [priorBalanceOf(batch)]
+  if (batch.current_balance != null && batch.statement_balance != null) {
+    const statement = Number(batch.statement_balance)
+    if (Math.abs(Math.round(statement - candidates[0])) >= 1) candidates.push(statement)
+  }
+  return candidates
+}
+
 // 입고일 → 생성 시각 순(오래된 것 먼저)
 function compareBatches(a, b) {
   const ad = rowDateStr(a)
@@ -133,7 +146,10 @@ export function makeLedger({ batches = [], payments = [], openings = [] }) {
       const before = ledgerBatches.filter((b) => b !== s && compareBatches(b, s) < 0)
       const ledgerPrior =
         opening + sumAmount(before, 'total_amount') - sumAmount(ledgerPayments.filter((p) => p.paid_date < sDate), 'amount')
-      const statementPrior = priorBalanceOf(s)
+      // 후보가 둘이면 직전 명세표와 차이가 덜 달라지는 쪽(=장부에 더 맞는 쪽)을 쓴다.
+      const statementPrior = priorBalanceCandidates(s).reduce((best, c) =>
+        Math.abs(c - ledgerPrior - prevDiff) < Math.abs(best - ledgerPrior - prevDiff) ? c : best,
+      )
       const diff = statementPrior - ledgerPrior
       const change = diff - prevDiff
       if (Math.abs(Math.round(change)) >= 1) {
