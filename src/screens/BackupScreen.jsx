@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../context/StoreContext'
 import { supabase } from '../lib/supabaseClient'
+import PhotoBackup from '../components/PhotoBackup'
 import { rowsToCsv, downloadCsv } from '../lib/csvExport'
 
 function todayStr() {
@@ -182,7 +183,7 @@ export default function BackupScreen() {
           ← 메인 메뉴
         </button>
         <h1>데이터 백업</h1>
-        <p className="subtitle">{store.name} · 거래처·입고·결제 자료를 CSV 파일로 내려받아요</p>
+        <p className="subtitle">{store.name} · 거래처·입고·결제 자료와 명세표 사진을 내려받아요</p>
       </div>
 
       {!supabase && <p className="hint">Supabase가 설정되지 않았습니다.</p>}
@@ -217,6 +218,8 @@ export default function BackupScreen() {
           </li>
         ))}
       </ul>
+
+      {supabase && <PhotoBackup />}
     </div>
   )
 }
