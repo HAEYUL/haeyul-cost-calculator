@@ -19,8 +19,18 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0
 }
 
-// files: [{ name, data: Uint8Array }] → zip(Uint8Array), 압축 없음
-export function zipStore(files) {
+// zip에 적는 날짜·시각(DOS 형식). date가 없으면 0(날짜 없음).
+function dosDateTime(date) {
+  if (!date) return { time: 0, day: 0 }
+  return {
+    time: (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1),
+    day: ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+  }
+}
+
+// files: [{ name, data: Uint8Array, date?: Date }] → zip을 이루는 조각 목록, 압축 없음.
+// 사진 묶음처럼 큰 파일은 하나로 합치지 않고 new Blob(조각들)로 바로 만들어 메모리를 아낀다.
+export function zipParts(files) {
   const enc = new TextEncoder()
   const locals = []
   const centrals = []
@@ -29,12 +39,15 @@ export function zipStore(files) {
     const nameBytes = enc.encode(f.name)
     const crc = crc32(f.data)
     const size = f.data.length
+    const { time, day } = dosDateTime(f.date)
     const local = new Uint8Array(30 + nameBytes.length)
     const lv = new DataView(local.buffer)
     lv.setUint32(0, 0x04034b50, true)
     lv.setUint16(4, 20, true)
     lv.setUint16(6, 0x0800, true) // UTF-8 파일명
     lv.setUint16(8, 0, true) // store
+    lv.setUint16(10, time, true)
+    lv.setUint16(12, day, true)
     lv.setUint32(14, crc, true)
     lv.setUint32(18, size, true)
     lv.setUint32(22, size, true)
@@ -49,6 +62,8 @@ export function zipStore(files) {
     cv.setUint16(6, 20, true)
     cv.setUint16(8, 0x0800, true)
     cv.setUint16(10, 0, true)
+    cv.setUint16(12, time, true)
+    cv.setUint16(14, day, true)
     cv.setUint32(16, crc, true)
     cv.setUint32(20, size, true)
     cv.setUint32(24, size, true)
@@ -66,7 +81,12 @@ export function zipStore(files) {
   ev.setUint16(10, files.length, true)
   ev.setUint32(12, centralSize, true)
   ev.setUint32(16, offset, true)
-  const parts = [...locals, ...centrals, end]
+  return [...locals, ...centrals, end]
+}
+
+// zipParts를 하나의 Uint8Array로 합친 것
+export function zipStore(files) {
+  const parts = zipParts(files)
   const total = parts.reduce((s, p) => s + p.length, 0)
   const out = new Uint8Array(total)
   let pos = 0
