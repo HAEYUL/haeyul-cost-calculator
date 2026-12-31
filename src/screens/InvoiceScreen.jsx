@@ -11,6 +11,7 @@ import { UNIT_LABELS } from '../lib/units'
 import { unusualQuantity } from '../lib/quantityCheck'
 import { findLinkedPayment, paidBatchIds } from '../lib/batchPayment'
 import { findVatAmountFixes } from '../lib/vatAmountFix'
+import { balanceItemKind, checkInvoiceDate, RECENT_DAYS } from '../lib/invoiceCheck'
 import { apiFetch } from '../lib/apiFetch'
 
 const MARGIN_WARNING_RATIO = 40
@@ -189,6 +190,10 @@ export default function InvoiceScreen() {
   const [marginAlerts, setMarginAlerts] = useState([])
   const [historyKey, setHistoryKey] = useState(0)
   const [duplicateWarning, setDuplicateWarning] = useState(null)
+  // "날짜 맞아요"로 확인한 입고일. 날짜를 다시 바꾸면 새로 확인받는다.
+  const [confirmedDate, setConfirmedDate] = useState(null)
+  // "실제 물품이에요"로 확인한, 이름이 잔액처럼 보이는 품목 이름
+  const [confirmedItemNames, setConfirmedItemNames] = useState(new Set())
 
   useEffect(() => {
     if (!store) navigate('/', { replace: true })
@@ -401,6 +406,8 @@ export default function InvoiceScreen() {
         setSimilarVendorPrompt(null)
       }
       setDate(data.date ?? '')
+      setConfirmedDate(null)
+      setConfirmedItemNames(new Set())
       setStatementBalance(data.statementBalance != null ? String(data.statementBalance) : '')
       setInvoiceTotal(data.totalAmount != null ? String(data.totalAmount) : '')
       setCurrentBalance(data.currentBalance != null ? String(data.currentBalance) : '')
@@ -430,7 +437,7 @@ export default function InvoiceScreen() {
   const addItem = () => setItems((prev) => [...prev, emptyItem()])
   const removeItem = (index) => setItems((prev) => prev.filter((_, i) => i !== index))
 
-  const handleSave = async (skipDuplicateCheck = false) => {
+  const handleSave = async (skipDuplicateCheck = false, dateConfirmed = false) => {
     if (!supabase) {
       setError('Supabase가 설정되지 않아 저장할 수 없습니다.')
       return
@@ -441,6 +448,14 @@ export default function InvoiceScreen() {
     }
     if (!vendorId || items.length === 0) {
       setError('거래처와 최소 1개의 품목이 필요합니다.')
+      return
+    }
+    if (balanceItems.length > 0) {
+      setError('물건이 아닌 잔액이 품목에 들어가 있어요. 아래 안내를 먼저 확인해주세요.')
+      return
+    }
+    if (dateIssue && !dateConfirmed) {
+      setError('입고일을 확인해주세요.')
       return
     }
     if (!editMode && paidInFull && !date) {
@@ -829,6 +844,8 @@ export default function InvoiceScreen() {
     setPaidInFull(false)
     setPaidInFullSuggested(false)
     setItems([])
+    setConfirmedDate(null)
+    setConfirmedItemNames(new Set())
     if (didCreateVendor) setVendorsVersion((v) => v + 1)
   }
 
@@ -877,6 +894,37 @@ export default function InvoiceScreen() {
       ? { itemsSum, invoiceTotal: Number(invoiceTotal) }
       : null
   const hasAmountMismatch = itemMismatches.length > 0 || totalMismatch != null
+
+  // 입고일이 미래이거나 일주일보다 오래됐거나 비어 있으면 저장 전에 확인받는다. 수정할 때는 날짜를 바꾼
+  // 경우에만 묻고(미래 날짜는 항상), 저장된 값을 불러오기 전이나 아직 아무것도 안 적었을 때는 묻지 않는다.
+  const readyToCheck = editMode ? originalBatch != null : date !== '' || items.length > 0
+  const foundDateIssue = readyToCheck
+    ? checkInvoiceDate(date, editMode ? { originalDate: originalBatch.invoice_date ?? '' } : {})
+    : null
+  const dateIssue = foundDateIssue && confirmedDate !== date ? foundDateIssue : null
+
+  // "미수금"처럼 이월 잔액이 품목으로 들어간 것. 그대로 저장하면 외상값이 새 입고로 한 번 더 잡힌다.
+  const balanceItems = items
+    .map((item, index) => ({ item, index, name: item.name.trim(), kind: balanceItemKind(item.name) }))
+    .filter((b) => b.kind && !confirmedItemNames.has(b.name))
+  const removeBalanceItems = () => {
+    const removeIndexes = new Set(balanceItems.map((b) => b.index))
+    const amountOf = (kind) => {
+      const found = balanceItems.find((b) => b.kind === kind && itemAmount(b.item) > 0)
+      return found ? String(itemAmount(found.item)) : ''
+    }
+    if (statementBalance === '') setStatementBalance(amountOf('prior'))
+    if (currentBalance === '') setCurrentBalance(amountOf('current'))
+    // 당일 입고액이 잔액까지 더한 합계로 들어가 있으면 그만큼 뺀다. 이미 물건 값만 적혀 있으면 그대로 둔다.
+    if (invoiceTotal !== '' && totalMismatch == null) {
+      const removed = balanceItems.reduce(
+        (sum, b) => sum + itemAmount(b.item) + (currentVendorVatSeparate && !matchesSupplyTotal ? itemVat(b.item) : 0),
+        0,
+      )
+      setInvoiceTotal(String(Math.round((Number(invoiceTotal) - removed) * 100) / 100))
+    }
+    setItems((prev) => prev.filter((_, i) => !removeIndexes.has(i)))
+  }
 
   // 명세표 안에서: 현잔액 = 전잔액 + 당일입고액이 맞는지 (1원 오차는 허용)
   const computedCurrentBalance =
@@ -942,6 +990,15 @@ export default function InvoiceScreen() {
       return { index, typed, lastUnit: last.unit, currentUnit: item.unit, key }
     })
     .filter(Boolean)
+
+  const hasItemWarning =
+    hasAmountMismatch || balanceItems.length > 0 || similarItemMatches.length > 0 || unitMismatchMatches.length > 0
+  // 날짜 말고 남은 확인이 없으면 바로 저장하고, 있으면 날짜 확인만 기억해 둔다.
+  const confirmDate = () => {
+    setConfirmedDate(date)
+    setError('')
+    if (vendorId && items.length > 0 && !hasItemWarning) handleSave(false, true)
+  }
 
   // 수량이 같은 물품의 평소 입고량보다 지나치게 많으면(사진 인식 오류·과다 주문) 행 아래에 확인 문구를 띄운다.
   const quantityWarningFor = (item) => {
@@ -1213,6 +1270,70 @@ export default function InvoiceScreen() {
         </div>
       </div>
 
+      {dateIssue && (
+        <div className={`price-alert-box${dateIssue.type === 'future' ? ' price-alert-box-danger' : ''}`}>
+          <p className="price-alert-title">
+            {dateIssue.type === 'future'
+              ? `⚠️ 입고일이 미래 날짜예요 (${date})`
+              : dateIssue.type === 'old'
+                ? `⚠️ 입고일이 ${RECENT_DAYS}일보다 오래됐어요 (${date})`
+                : '⚠️ 입고일을 넣어주세요'}
+          </p>
+          <p className="hint">
+            {dateIssue.type === 'missing'
+              ? '날짜가 없으면 오늘 입고한 것으로 계산돼요. 명세표에 적힌 날짜를 넣어주세요.'
+              : '명세표에 적힌 날짜와 연도까지 맞는지 확인해주세요. 날짜가 틀리면 미지급금이 실제와 달라져요.'}
+          </p>
+          <div className="invoice-form">
+            <button type="button" className="btn-secondary" onClick={confirmDate} disabled={saving}>
+              {dateIssue.type === 'missing' ? '날짜 없이 저장' : '날짜 맞아요, 저장'}
+            </button>
+            {dateIssue.suggestion && (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  setDate(dateIssue.suggestion)
+                  setConfirmedDate(dateIssue.suggestion)
+                  setError('')
+                }}
+              >
+                {dateIssue.suggestion}로 고치기
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {balanceItems.length > 0 && (
+        <div className="price-alert-box price-alert-box-danger">
+          <p className="price-alert-title">⚠️ 물건이 아닌 잔액이 품목에 들어가 있어요</p>
+          <ul className="price-alert-list">
+            {balanceItems.map((b) => (
+              <li key={b.index} className="alert-up">
+                {b.name}: {Math.round(itemAmount(b.item)).toLocaleString()}원
+              </li>
+            ))}
+          </ul>
+          <p className="hint">
+            그대로 저장하면 이미 밀려 있던 외상값이 새 입고로 한 번 더 잡혀요. 품목에서 빼면 비어 있는 잔액 칸에 옮겨 적고,
+            당일 입고액도 물건 값만 남겨요.
+          </p>
+          <div className="invoice-form">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setConfirmedItemNames((prev) => new Set([...prev, ...balanceItems.map((b) => b.name)]))}
+            >
+              실제 물품이에요
+            </button>
+            <button type="button" className="btn-primary" onClick={removeBalanceItems}>
+              품목에서 빼기
+            </button>
+          </div>
+        </div>
+      )}
+
       {currentBalanceMismatch && (
         <div className="price-alert-box price-alert-box-danger">
           <p className="price-alert-title">⚠️ 현잔액이 맞지 않아요</p>
@@ -1446,19 +1567,23 @@ export default function InvoiceScreen() {
             type="button"
             className="btn-primary"
             onClick={() => handleSave()}
-            disabled={saving || hasAmountMismatch || similarItemMatches.length > 0 || unitMismatchMatches.length > 0}
+            disabled={saving || hasItemWarning || dateIssue != null}
           >
             {saving
               ? '저장 중...'
-              : hasAmountMismatch
-                ? '금액을 맞춰주세요'
-                : similarItemMatches.length > 0
-                  ? '물품명을 확인해주세요'
-                  : unitMismatchMatches.length > 0
-                    ? '단위를 확인해주세요'
-                    : editMode
-                      ? '수정 저장'
-                      : '저장'}
+              : balanceItems.length > 0
+                ? '품목에 들어간 잔액을 확인해주세요'
+                : hasAmountMismatch
+                  ? '금액을 맞춰주세요'
+                  : similarItemMatches.length > 0
+                    ? '물품명을 확인해주세요'
+                    : unitMismatchMatches.length > 0
+                      ? '단위를 확인해주세요'
+                      : dateIssue
+                        ? '입고일을 확인해주세요'
+                        : editMode
+                          ? '수정 저장'
+                          : '저장'}
           </button>
         )}
         {editMode && (

@@ -14,6 +14,7 @@ import {
   shiftMonth,
 } from '../lib/vendorLedger'
 import { findBatchesNeedingVatFix } from '../lib/vatAmountFix'
+import { findSuspiciousBatches } from '../lib/invoiceCheck'
 
 export default function VendorScreen() {
   // 매니저도 장부를 똑같이 보고 결제도 입력한다. 장부 시작 설정·부가세 점검·거래처 삭제는 메인 관리자만.
@@ -25,6 +26,7 @@ export default function VendorScreen() {
   // 달·입금 기간·검색어는 이 화면의 방문 기록에 남겨, 거래처 상세를 보고 돌아와도 그대로 보이게 한다.
   const [month, setMonth] = useHistoryState('month', () => currentMonth())
   const [vatFixCount, setVatFixCount] = useState(0)
+  const [suspiciousBatches, setSuspiciousBatches] = useState([])
   const [allPayments, setAllPayments] = useState([])
   const [paymentDateFrom, setPaymentDateFrom] = useHistoryState('paymentDateFrom', () => monthRange().start)
   const [paymentDateTo, setPaymentDateTo] = useHistoryState('paymentDateTo', () => monthRange().end)
@@ -84,6 +86,7 @@ export default function VendorScreen() {
       setLedgerByVendor(ledgers)
       const vatSeparateByVendor = new Map((vendorsRes.data ?? []).map((v) => [v.id, !!v.vat_separate]))
       setVatFixCount(findBatchesNeedingVatFix(batchesRes.data, vatSeparateByVendor).length)
+      setSuspiciousBatches(findSuspiciousBatches(batchesRes.data))
       setAllPayments(paymentsRes.data ?? [])
       setLoading(false)
     })
@@ -114,6 +117,8 @@ export default function VendorScreen() {
       return b.balance - a.balance
     })
 
+  const seriousBatches = suspiciousBatches.filter((b) => b.serious)
+  const seriousVendorIds = new Set(seriousBatches.map((b) => b.vendor_id))
   const needsSetupCount = vendorsWithBalance.filter((v) => v.needsSetup).length
 
   const totalBalance = vendorsWithBalance.reduce((sum, v) => sum + v.balance, 0)
@@ -286,6 +291,9 @@ export default function VendorScreen() {
                   부가세 금액 점검{vatFixCount > 0 ? ` (${vatFixCount}장)` : ''}
                 </button>
               )}
+              <button type="button" className="action-btn" onClick={() => navigate('/vendors/invoice-check')}>
+                명세표 점검{suspiciousBatches.length > 0 ? ` (${suspiciousBatches.length}장)` : ''}
+              </button>
               <button
                 type="button"
                 className="action-btn action-btn-primary"
@@ -302,6 +310,17 @@ export default function VendorScreen() {
         <div className="price-alert-box">
           <p className="price-alert-title">장부 시작 잔액을 아직 안 넣은 거래처가 {needsSetupCount}곳 있어요</p>
           <p className="hint">시작 잔액(9월 말 잔액)이 없으면 0원부터 계산해서 미지급이 실제와 다를 수 있어요.</p>
+        </div>
+      )}
+      {hasVendors && seriousBatches.length > 0 && (
+        <div className="price-alert-box price-alert-box-danger">
+          <p className="price-alert-title">날짜나 품목이 잘못된 것 같은 명세표가 {seriousBatches.length}장 있어요</p>
+          <p className="hint">
+            입고일이 미래이거나 "미수금" 같은 잔액이 품목으로 들어가, 미지급이 실제와 다를 수 있어요. 송금 전에 고쳐주세요.
+          </p>
+          <button type="button" className="btn-secondary" onClick={() => navigate('/vendors/invoice-check')}>
+            명세표 점검하기
+          </button>
         </div>
       )}
       {hasVendors && vatFixCount > 0 && (
@@ -394,6 +413,9 @@ export default function VendorScreen() {
                           <span className="ven-name">
                             <span className="history-item">{v.name}</span>
                             {v.needsSetup && <span className="status-tag status-tag-danger">장부 시작 잔액 미입력</span>}
+                            {seriousVendorIds.has(v.id) && (
+                              <span className="status-tag status-tag-danger">⚠️ 명세표 확인 필요</span>
+                            )}
                             {v.issueCount > 0 && (
                               <span className="status-tag status-tag-danger">⚠️ 명세표 잔액 차이 {v.issueCount}건</span>
                             )}

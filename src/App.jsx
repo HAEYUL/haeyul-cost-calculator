@@ -11,6 +11,7 @@ import VendorDetailScreen from './screens/VendorDetailScreen'
 import LedgerSetupScreen from './screens/LedgerSetupScreen'
 import BulkPaymentScreen from './screens/BulkPaymentScreen'
 import VatCheckScreen from './screens/VatCheckScreen'
+import InvoiceCheckScreen from './screens/InvoiceCheckScreen'
 import SpendingReportScreen from './screens/SpendingReportScreen'
 import VendorPaymentReportScreen from './screens/VendorPaymentReportScreen'
 import BackupScreen from './screens/BackupScreen'
@@ -60,6 +61,7 @@ export default function App() {
             <Route path="/vendors/ledger-setup" element={<LedgerSetupScreen />} />
             <Route path="/vendors/bulk-payment" element={<BulkPaymentScreen />} />
             <Route path="/vendors/vat-check" element={<VatCheckScreen />} />
+            <Route path="/vendors/invoice-check" element={<InvoiceCheckScreen />} />
             <Route path="/vendors/:vendorId" element={<VendorDetailScreen />} />
             <Route path="/spending-report" element={<SpendingReportScreen />} />
             <Route path="/vendor-payment-report" element={<VendorPaymentReportScreen />} />
