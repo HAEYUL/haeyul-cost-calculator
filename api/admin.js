@@ -76,7 +76,14 @@ export default async function handler(req, res) {
       // 다른 기기의 관리자 로그인은 모두 끊고, 이 기기는 새 출입증으로 계속 쓴다.
       const { error: signOutErr } = await admin.auth.admin.signOut(token, 'global')
       if (signOutErr) console.error(signOutErr)
-      res.status(200).json({ session: await issueAdminSession(admin) })
+      let session
+      try {
+        session = await issueAdminSession(admin)
+      } catch (err) {
+        console.error(err)
+        throw new HttpError(503, '비밀번호는 바뀌었어요. 잠시 후 새 비밀번호로 다시 로그인해주세요.')
+      }
+      res.status(200).json({ session })
       return
     }
 

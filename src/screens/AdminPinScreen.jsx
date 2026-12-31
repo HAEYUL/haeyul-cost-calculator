@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabaseClient'
+import { withAuthRetry } from '../lib/authRetry'
 import { apiFetch } from '../lib/apiFetch'
 
 const digitsOnly = (value) => value.replace(/\D/g, '').slice(0, 12)
@@ -38,12 +39,14 @@ export default function AdminPinScreen() {
         setError(body.error || '비밀번호를 바꾸지 못했어요.')
         return
       }
-      const { error: sessionErr } = await supabase.auth.setSession({
-        access_token: body.session.access_token,
-        refresh_token: body.session.refresh_token,
-      })
+      const { error: sessionErr } = await withAuthRetry(() =>
+        supabase.auth.setSession({
+          access_token: body.session.access_token,
+          refresh_token: body.session.refresh_token,
+        }),
+      )
       if (sessionErr) {
-        setError(sessionErr.message)
+        setError('비밀번호는 바뀌었어요. 잠시 후 새 비밀번호로 다시 로그인해주세요.')
         return
       }
       setCurrentPin('')
