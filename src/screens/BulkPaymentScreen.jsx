@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext'
 import { supabase } from '../lib/supabaseClient'
 import AmountInput from '../components/AmountInput'
 import { groupByVendor, makeLedger, todayStr } from '../lib/vendorLedger'
+import { findSuspiciousBatches } from '../lib/invoiceCheck'
 
 const PAYMENT_MEMO_PRESETS = ['계좌이체', '카드', '현금']
 const fmt = (n) => Math.round(Number(n)).toLocaleString()
@@ -41,7 +42,7 @@ export default function BulkPaymentScreen() {
       supabase.from('vendors').select('id, name').eq('store_code', store.code),
       supabase
         .from('invoice_batches')
-        .select('id, vendor_id, total_amount, invoice_date, statement_balance, current_balance, created_at')
+        .select('id, vendor_id, total_amount, invoice_date, statement_balance, current_balance, created_at, invoices(item_name, amount)')
         .eq('store_code', store.code),
       supabase.from('vendor_payments').select('vendor_id, amount, paid_date').eq('store_code', store.code),
       supabase.from('vendor_opening_balances').select('vendor_id, as_of_date, balance').eq('store_code', store.code),
@@ -55,9 +56,11 @@ export default function BulkPaymentScreen() {
       const batchesByVendor = groupByVendor(batchesRes.data)
       const paymentsByVendor = groupByVendor(paymentsRes.data)
       const openingByVendor = groupByVendor(openingRes.data)
+      const suspiciousByVendor = groupByVendor(findSuspiciousBatches(batchesRes.data).filter((b) => b.serious))
       const nextRows = (vendorsRes.data ?? [])
         .map((v) => ({
           ...v,
+          suspicious: suspiciousByVendor.get(v.id) ?? [],
           balance: makeLedger({
             batches: batchesByVendor.get(v.id),
             payments: paymentsByVendor.get(v.id),
@@ -75,7 +78,12 @@ export default function BulkPaymentScreen() {
 
   const amountOf = (id) => Number(amounts[id] || 0)
   const setAmount = (id, value) => setAmounts((prev) => ({ ...prev, [id]: value }))
-  const fillAll = () => setAmounts(Object.fromEntries(rows.map((r) => [r.id, String(Math.round(r.balance))])))
+  // 명세표가 잘못된 것 같은 거래처는 미지급이 부풀려져 있을 수 있어 [모두 전액]으로 채우지 않는다.
+  const suspiciousRows = rows.filter((r) => r.suspicious.length > 0)
+  const fillAll = () =>
+    setAmounts(
+      Object.fromEntries(rows.filter((r) => r.suspicious.length === 0).map((r) => [r.id, String(Math.round(r.balance))])),
+    )
   const clearAll = () => setAmounts({})
 
   const filledRows = rows.filter((r) => amountOf(r.id) > 0)
@@ -165,6 +173,19 @@ export default function BulkPaymentScreen() {
           </div>
           <p className="hint">송금액을 비워 둔 거래처는 저장되지 않고 미지급이 그대로 남아요.</p>
 
+          {suspiciousRows.length > 0 && (
+            <div className="price-alert-box price-alert-box-danger">
+              <p className="price-alert-title">송금 전에 명세표를 확인해주세요 ({suspiciousRows.map((r) => r.name).join(', ')})</p>
+              <p className="hint">
+                입고일이 미래이거나 "미수금" 같은 잔액이 품목으로 들어가, 미지급이 실제와 다를 수 있어요. [모두 전액]을 눌러도
+                이 거래처는 채우지 않아요.
+              </p>
+              <button type="button" className="btn-secondary" onClick={() => navigate('/vendors/invoice-check')}>
+                명세표 점검하기
+              </button>
+            </div>
+          )}
+
           <ul className="history-list">
             {rows.map((r) => {
               const remaining = r.balance - amountOf(r.id)
@@ -174,6 +195,19 @@ export default function BulkPaymentScreen() {
                     <span className="history-item">{r.name}</span>
                     <span className="alert-up">미지급 {fmt(r.balance)}원</span>
                   </div>
+                  {r.suspicious.length > 0 && (
+                    <div className="history-row-sub">
+                      <span className="alert-up">
+                        ⚠️ {[
+                          r.suspicious.some((b) => b.future) && '날짜 확인 필요',
+                          r.suspicious.some((b) => b.balanceItems.length > 0) && '"미수금" 품목 확인 필요',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}{' '}
+                        (명세표 {r.suspicious.length}장, {fmt(r.suspicious.reduce((sum, b) => sum + Number(b.total_amount), 0))}원)
+                      </span>
+                    </div>
+                  )}
                   <div className="bulk-payment-input">
                     <AmountInput
                       className="input"
