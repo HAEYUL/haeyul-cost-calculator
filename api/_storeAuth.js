@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'node:crypto'
 import { createClient } from '@supabase/supabase-js'
+import { isTemporaryAuthError, TEMPORARY_AUTH_MESSAGE, withAuthRetry } from '../src/lib/authRetry.js'
 
 // 매장 로그인(서버 전용). 매장 PIN은 서버에서만 확인하고, 맞으면 그 매장 전용 Supabase 계정으로 로그인한
 // 세션(출입증)을 돌려준다. 데이터베이스는 출입증에 적힌 매장(app_metadata.store_code)의 자료만 열어준다.
@@ -74,12 +75,22 @@ export function isAdminPin(value) {
 export const ROLE_MANAGER = 'manager'
 export const ROLE_ADMIN = 'admin'
 
+// Supabase 인증 호출. 일시적인 오류는 다시 시도하고, 끝까지 안 되면 503으로 멈춘다.
+async function callAuth(call) {
+  const result = await withAuthRetry(call)
+  if (isTemporaryAuthError(result.error)) {
+    console.error(result.error)
+    throw new HttpError(503, TEMPORARY_AUTH_MESSAGE, { temporary: true })
+  }
+  return result
+}
+
 const storeEmail = (storeCode) => `store-${storeCode}@stores.haeyul.invalid`
 const storePassword = (storeCode) => createHmac('sha256', STORE_AUTH_SECRET).update(`store:${storeCode}`).digest('hex')
 
 async function findStoreUser(admin, email) {
   for (let page = 1; page <= 20; page++) {
-    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 200 })
+    const { data, error } = await callAuth(() => admin.auth.admin.listUsers({ page, perPage: 200 }))
     if (error) throw new HttpError(500, error.message)
     const found = data.users.find((u) => u.email === email)
     if (found) return found
@@ -107,9 +118,9 @@ async function ensureUser(admin, email, appMetadata) {
   const current = existing.app_metadata ?? {}
   const mismatched = Object.entries(appMetadata).some(([k, v]) => current[k] !== v)
   if (mismatched) {
-    const { error } = await admin.auth.admin.updateUserById(existing.id, {
-      app_metadata: { ...current, ...appMetadata },
-    })
+    const { error } = await callAuth(() =>
+      admin.auth.admin.updateUserById(existing.id, { app_metadata: { ...current, ...appMetadata } }),
+    )
     if (error) throw new HttpError(500, error.message)
   }
   return existing
@@ -118,11 +129,11 @@ async function ensureUser(admin, email, appMetadata) {
 // 계정으로 로그인한 새 세션(출입증)을 만든다.
 async function issueSession(admin, { email, password, appMetadata }) {
   const user = await ensureUser(admin, email, appMetadata)
-  const signIn = () => anonClient().auth.signInWithPassword({ email, password })
+  const signIn = () => callAuth(() => anonClient().auth.signInWithPassword({ email, password }))
   let { data, error } = await signIn()
   if (error) {
     // STORE_AUTH_SECRET을 바꾼 경우 등: 비밀번호를 다시 맞추고 한 번 더 시도한다.
-    const { error: updateErr } = await admin.auth.admin.updateUserById(user.id, { password })
+    const { error: updateErr } = await callAuth(() => admin.auth.admin.updateUserById(user.id, { password }))
     if (updateErr) throw new HttpError(500, updateErr.message)
     ;({ data, error } = await signIn())
     if (error) throw new HttpError(500, error.message)
@@ -167,7 +178,7 @@ export async function requireAuth(req) {
   const header = req.headers?.authorization || req.headers?.Authorization || ''
   const token = header.startsWith('Bearer ') ? header.slice(7) : ''
   if (!token) throw new HttpError(401, '로그인이 필요해요. 매장을 다시 선택해주세요.')
-  const { data, error } = await adminClient().auth.getUser(token)
+  const { data, error } = await callAuth(() => adminClient().auth.getUser(token))
   const meta = data?.user?.app_metadata
   const role = error ? null : roleOf(meta)
   if (!role) throw new HttpError(401, '로그인이 만료됐어요. 매장을 다시 선택해주세요.')
@@ -273,11 +284,15 @@ export async function verifyPinWithLock(admin, storeCode, pin, prefix = '') {
 }
 
 export function sendError(res, err) {
-  if (err instanceof HttpError) {
+  if (err instanceof HttpError && !isTemporaryAuthError(err)) {
     res.status(err.status).json({ error: err.message, ...err.extra })
     return
   }
   console.error(err)
+  if (isTemporaryAuthError(err)) {
+    res.status(503).json({ error: TEMPORARY_AUTH_MESSAGE, temporary: true })
+    return
+  }
   res.status(500).json({ error: err?.message || '서버 오류가 발생했어요' })
 }
 

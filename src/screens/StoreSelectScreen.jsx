@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabaseClient'
+import { isTemporaryAuthError, TEMPORARY_AUTH_MESSAGE, withAuthRetry } from '../lib/authRetry'
 import { useStore } from '../context/StoreContext'
 import { useInstallPrompt } from '../lib/useInstallPrompt'
 import Icon from '../components/Icon'
@@ -94,12 +95,14 @@ export default function StoreSelectScreen() {
 
   // 서버가 준 출입증을 이 창에 보관하고 들어간다.
   const enterWithSession = async (session, role, store) => {
-    const { error: sessionErr } = await supabase.auth.setSession({
-      access_token: session.access_token,
-      refresh_token: session.refresh_token,
-    })
+    const { error: sessionErr } = await withAuthRetry(() =>
+      supabase.auth.setSession({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+      }),
+    )
     if (sessionErr) {
-      setError(sessionErr.message)
+      setError(isTemporaryAuthError(sessionErr) ? TEMPORARY_AUTH_MESSAGE : sessionErr.message)
       return
     }
     signIn(role, store)
@@ -107,7 +110,8 @@ export default function StoreSelectScreen() {
   }
 
   const handleFailure = (body) => {
-    setPinInput('')
+    // 서버가 잠깐 불안정한 것이면 입력한 비밀번호를 남겨 바로 다시 누를 수 있게 한다.
+    if (!body.temporary) setPinInput('')
     if (body.lockedUntil) {
       setLockedUntil(body.lockedUntil)
       setNow(Date.now())
